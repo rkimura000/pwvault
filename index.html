@@ -72,14 +72,13 @@
     <form id="form-edit" autocomplete="off">
       <label>名前（サイト・サービス）<input id="f-name" required></label>
       <label>URL<input id="f-url" type="url" inputmode="url" placeholder="https://"></label>
-      <label>ユーザー名・メール<input id="f-user" autocapitalize="off" autocomplete="off"></label>
-      <label>パスワード
-        <span class="row">
-          <input id="f-pass" type="password" autocomplete="off">
-          <button type="button" id="btn-show">表示</button>
-          <button type="button" id="btn-gen">生成</button>
-        </span>
-      </label>
+      <label for="f-login">ログイン情報（ID・パスワード・暗証番号など、複数行で自由に）</label>
+      <textarea id="f-login" class="secret masked" rows="5" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="例:&#10;ID: example@mail.com&#10;PW: ********&#10;暗証番号: ****"></textarea>
+      <div class="row">
+        <button type="button" id="btn-show">表示</button>
+        <button type="button" id="btn-gen">パスワードを生成して追記</button>
+      </div>
+      <ul id="login-lines" hidden></ul>
       <div id="gen-opts" class="row small" hidden>
         <label>長さ <input type="number" id="g-len" min="8" max="64" value="20"></label>
         <label><input type="checkbox" id="g-sym" checked> 記号</label>

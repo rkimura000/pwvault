@@ -2,7 +2,7 @@
 // 画面のファイルだけをキャッシュする（金庫の中身は扱わない）。
 // 一度読み込んだ版を使い続け、新しい版は利用者が「更新」を押したときだけ切り替える。
 // 新しい版を出すときは VERSION と app.js の APP_VERSION を同じ値に上げる。
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const CACHE = 'pwvault-shell-' + VERSION;
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg'];
 

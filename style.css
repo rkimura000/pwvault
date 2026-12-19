@@ -33,4 +33,10 @@ button.danger { color:var(--danger); }
 #list .user { color:var(--muted); font-size:.85rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #list button { padding:8px 10px; font-size:13px; }
 details { margin-top:16px; }
+textarea.secret { font-family: ui-monospace, Menlo, monospace; margin-top:4px; resize:vertical; }
+textarea.masked { -webkit-text-security: disc; }
+#login-lines { list-style:none; padding:0; margin:8px 0 0; }
+#login-lines li { display:flex; gap:8px; align-items:center; padding:6px 0; border-top:1px solid var(--line); }
+#login-lines span { flex:1; min-width:0; font-family: ui-monospace, Menlo, monospace; overflow-wrap:anywhere; }
+#login-lines button { padding:6px 10px; font-size:13px; }
 #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:var(--pri); color:#fff; padding:10px 16px; border-radius:20px; font-size:14px; }

@@ -4,7 +4,7 @@
 // 設計は ../notes/セキュリティ設計.md を参照。
 
 (() => {
-  const APP_VERSION = '1.1.0'; // sw.js の VERSION と揃える
+  const APP_VERSION = '1.2.0'; // sw.js の VERSION と揃える
   const STORE_KEY = 'pwvault.v1';
   const KDF_ITERATIONS = 600000;     // PBKDF2-SHA256
   const AUTO_LOCK_MS = 5 * 60 * 1000; // 無操作5分でロック
@@ -112,14 +112,15 @@
     key = null; data = null; salt = null; editingId = null;
     $('unlock-pw').value = '';
     $('list').replaceChildren();
-    for (const id of ['f-name', 'f-url', 'f-user', 'f-pass', 'f-note', 'search']) $(id).value = '';
+    for (const id of ['f-name', 'f-url', 'f-login', 'f-note', 'search']) $(id).value = '';
+    setMasked(true);
     show(loadRecord() ? 'lock' : 'setup');
   }
 
   function renderList() {
     const q = $('search').value.trim().toLowerCase();
     const items = data.entries
-      .filter((e) => !q || [e.name, e.url, e.user, e.note].some((x) => (x || '').toLowerCase().includes(q)))
+      .filter((e) => !q || [e.name, e.url, e.note].some((x) => (x || '').toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
     const ul = $('list');
     ul.replaceChildren();
@@ -128,14 +129,12 @@
       const li = document.createElement('li');
       const info = document.createElement('div'); info.className = 'info';
       const name = document.createElement('div'); name.className = 'name'; name.textContent = e.name;
-      const user = document.createElement('div'); user.className = 'user'; user.textContent = e.user || e.url || '';
+      const user = document.createElement('div'); user.className = 'user'; user.textContent = e.url || '';
       info.append(name, user);
       info.addEventListener('click', () => openEdit(e.id));
-      const cu = document.createElement('button'); cu.textContent = 'ID'; cu.title = 'ユーザー名をコピー';
-      cu.addEventListener('click', () => copy(e.user, 'ユーザー名'));
-      const cp = document.createElement('button'); cp.textContent = 'PW'; cp.title = 'パスワードをコピー';
-      cp.addEventListener('click', () => copy(e.pass, 'パスワード', true));
-      li.append(info, cu, cp);
+      const cp = document.createElement('button'); cp.textContent = '開く'; cp.title = 'ログイン情報を開く';
+      cp.addEventListener('click', () => openEdit(e.id));
+      li.append(info, cp);
       ul.append(li);
     }
     $('empty').hidden = data.entries.length > 0;
@@ -153,15 +152,47 @@
     } catch { toast('コピーできませんでした'); }
   }
 
+  // 旧形式（user / pass）の項目もログイン情報としてまとめて扱う
+  function loginOf(e) {
+    if (typeof e.login === 'string') return e.login;
+    return [e.user ? 'ID: ' + e.user : '', e.pass ? 'PW: ' + e.pass : ''].filter(Boolean).join('\n');
+  }
+
+  let lastGenerated = null;
+  function setMasked(masked) {
+    $('f-login').classList.toggle('masked', masked);
+    $('btn-show').textContent = masked ? '表示' : '隠す';
+    $('login-lines').hidden = masked;
+    if (masked) $('login-lines').replaceChildren(); else renderLines();
+  }
+
+  // 1行ずつコピーできる一覧。「ID: xxx」のような行は「:」の後ろだけをコピーする
+  function renderLines() {
+    const ul = $('login-lines');
+    ul.replaceChildren();
+    for (const line of $('f-login').value.split('\n')) {
+      if (!line.trim()) continue;
+      // 「ID: xxx」形式。https:// のような URL は行全体をコピーする
+      const m0 = line.match(/^([^:：]{1,20})[:：]\s*(.+)$/);
+      const m = m0 && !m0[2].startsWith('//') ? m0 : null;
+      const value = m ? m[2] : line;
+      const li = document.createElement('li');
+      const span = document.createElement('span'); span.textContent = line;
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'コピー';
+      b.addEventListener('click', () => copy(value, m ? m[1].trim() : 'この行', true));
+      li.append(span, b);
+      ul.append(li);
+    }
+  }
+
   function openEdit(id) {
     editingId = id;
     const e = id ? data.entries.find((x) => x.id === id) : null;
     $('edit-title').textContent = e ? '編集' : '追加';
     $('f-name').value = e ? e.name : '';
     $('f-url').value = e ? e.url : '';
-    $('f-user').value = e ? e.user : '';
-    $('f-pass').value = e ? e.pass : '';
-    $('f-pass').type = 'password'; $('btn-show').textContent = '表示';
+    $('f-login').value = e ? loginOf(e) : '';
+    setMasked(true);
     $('f-note').value = e ? e.note : '';
     $('btn-delete').hidden = !e;
     $('gen-opts').hidden = true;
@@ -231,8 +262,7 @@
       id: editingId || crypto.randomUUID(),
       name: $('f-name').value.trim(),
       url: $('f-url').value.trim(),
-      user: $('f-user').value.trim(),
-      pass: $('f-pass').value,
+      login: $('f-login').value,
       note: $('f-note').value,
       updatedAt: new Date().toISOString(),
     };
@@ -258,17 +288,19 @@
   $('search').addEventListener('input', renderList);
   $('btn-menu').addEventListener('click', () => { $('menu').hidden = !$('menu').hidden; });
 
-  $('btn-show').addEventListener('click', () => {
-    const p = $('f-pass'); const hidden = p.type === 'password';
-    p.type = hidden ? 'text' : 'password';
-    $('btn-show').textContent = hidden ? '隠す' : '表示';
-  });
+  $('btn-show').addEventListener('click', () => setMasked(!$('f-login').classList.contains('masked')));
+  $('f-login').addEventListener('input', () => { if (!$('f-login').classList.contains('masked')) renderLines(); });
   const regen = () => {
     const len = Math.min(64, Math.max(8, parseInt($('g-len').value, 10) || 20));
-    $('f-pass').value = generatePassword(len, $('g-sym').checked);
-    $('f-pass').type = 'text'; $('btn-show').textContent = '隠す';
+    const ta = $('f-login');
+    const pw = generatePassword(len, $('g-sym').checked);
+    // 直前に追記した生成パスワードは置き換える（作り直し用）
+    if (lastGenerated && ta.value.endsWith(lastGenerated)) ta.value = ta.value.slice(0, -lastGenerated.length) + pw;
+    else ta.value = ta.value + (ta.value && !ta.value.endsWith('\n') ? '\n' : '') + 'PW: ' + pw;
+    lastGenerated = pw;
+    setMasked(false);
   };
-  $('btn-gen').addEventListener('click', () => { $('gen-opts').hidden = false; regen(); });
+  $('btn-gen').addEventListener('click', () => { lastGenerated = null; $('gen-opts').hidden = false; regen(); });
   $('btn-regen').addEventListener('click', regen);
   $('g-len').addEventListener('change', regen);
   $('g-sym').addEventListener('change', regen);

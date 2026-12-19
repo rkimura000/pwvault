@@ -1,0 +1,36 @@
+:root { --bg:#f3f4f6; --fg:#111827; --muted:#6b7280; --card:#fff; --line:#e5e7eb; --pri:#1f2937; --danger:#b91c1c; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#111827; --fg:#f9fafb; --muted:#9ca3af; --card:#1f2937; --line:#374151; --pri:#3b82f6; }
+}
+* { box-sizing: border-box; }
+html, body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; }
+[hidden] { display:none !important; }
+main { max-width:640px; margin:0 auto; padding:calc(12px + env(safe-area-inset-top)) 12px 40px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:12px; }
+h1 { font-size:1.3rem; margin:0 0 8px; } h2 { font-size:1.15rem; margin:0 0 12px; }
+label { display:block; margin:10px 0; font-size:.9rem; color:var(--muted); }
+input, textarea { display:block; width:100%; margin-top:4px; padding:10px; font-size:16px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:8px; }
+input[type=checkbox] { display:inline; width:auto; margin:0 4px 0 0; }
+input[type=number] { display:inline; width:5em; }
+button, .filebtn { font-size:15px; padding:10px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+button.primary { background:var(--pri); color:#fff; border-color:var(--pri); }
+button.danger { color:var(--danger); }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.row input { flex:1; min-width:0; margin-top:0; }
+.row.small label { margin:0; }
+.muted { color:var(--muted); font-size:.85rem; }
+.warn { color:var(--danger); font-size:.9rem; }
+.error { color:var(--danger); min-height:1em; margin:4px 0; }
+.bar { position:sticky; top:0; display:flex; gap:8px; padding:8px 0; background:var(--bg); z-index:1; }
+.bar input { margin:0; flex:1; }
+#menu { display:flex; flex-direction:column; gap:8px; }
+#menu .filebtn { display:block; margin:0; text-align:center; }
+#menu .filebtn input { display:none; }
+#list { list-style:none; padding:0; margin:0; }
+#list li { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:8px; display:flex; gap:8px; align-items:center; }
+#list .info { flex:1; min-width:0; cursor:pointer; }
+#list .name { font-weight:600; }
+#list .user { color:var(--muted); font-size:.85rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#list button { padding:8px 10px; font-size:13px; }
+details { margin-top:16px; }
+#toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:var(--pri); color:#fff; padding:10px 16px; border-radius:20px; font-size:14px; }

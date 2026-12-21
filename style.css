@@ -40,3 +40,15 @@ textarea.masked { -webkit-text-security: disc; }
 #login-lines span { flex:1; min-width:0; font-family: ui-monospace, Menlo, monospace; overflow-wrap:anywhere; }
 #login-lines button { padding:6px 10px; font-size:13px; }
 #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:var(--pri); color:#fff; padding:10px 16px; border-radius:20px; font-size:14px; }
+button.link { background:none; border:none; padding:0; color:var(--muted); text-decoration:underline; font-size:.9rem; }
+.rk { font-family: ui-monospace, Menlo, monospace; font-size:1.25rem; letter-spacing:.05em; line-height:1.8; padding:12px; border:2px dashed var(--line); border-radius:8px; text-align:center; overflow-wrap:anywhere; user-select:all; }
+.small-list { padding-left:1.2em; }
+label.check { display:flex; align-items:center; gap:6px; color:var(--fg); font-size:1rem; margin:16px 0; }
+@media print {
+  body * { visibility:hidden; }
+  #view-rk, #view-rk * { visibility:visible; }
+  #view-rk { position:absolute; left:0; top:0; width:100%; border:none; color:#000; background:#fff; }
+  #view-rk button, #view-rk label.check { display:none; }
+  .rk { color:#000; border-color:#000; }
+}
+button:disabled { opacity:.4; cursor:not-allowed; }

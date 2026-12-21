@@ -4,7 +4,7 @@
 // 設計は ../notes/セキュリティ設計.md を参照。
 
 (() => {
-  const APP_VERSION = '1.2.0'; // sw.js の VERSION と揃える
+  const APP_VERSION = '1.3.0'; // sw.js の VERSION と揃える
   const STORE_KEY = 'pwvault.v1';
   const KDF_ITERATIONS = 600000;     // PBKDF2-SHA256
   const AUTO_LOCK_MS = 5 * 60 * 1000; // 無操作5分でロック
@@ -15,9 +15,13 @@
   const dec = new TextDecoder();
   const $ = (id) => document.getElementById(id);
 
-  // ---- 状態（ロック中は key と data を null にする） ----
-  let key = null;      // CryptoKey（取り出し不可）
-  let salt = null;     // Uint8Array
+  // ---- 状態（ロック中は vk・keys・data を null にする） ----
+  // 構成: 中身は乱数の「金庫の鍵」(vk) で暗号化する。vk は
+  //   ・マスターパスワードから作った鍵 と
+  //   ・回復キーから作った鍵
+  // のそれぞれで包んで（暗号化して）保存する。どちらか一方があれば vk を取り出せる。
+  let vk = null;       // 金庫の鍵（CryptoKey）
+  let keys = null;     // { password: slot, recovery: slot|null }
   let data = null;     // { entries: [...] }
   let editingId = null;
   let lastActive = Date.now();
@@ -27,50 +31,129 @@
   const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+  // ---- 回復キー（Crockford Base32、32文字＝160ビット） ----
+  const RK_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  function generateRecoveryKey() {
+    let out = '';
+    for (let i = 0; i < 32; i++) out += RK_ALPHABET[randomInt(32)];
+    return out;
+  }
+  const formatRecoveryKey = (rk) => rk.match(/.{4}/g).join('-');
+  // 書き写しの揺れを吸収する（小文字、空白・ハイフン、O と 0、I・L と 1）
+  function normalizeRecoveryKey(input) {
+    const s = String(input || '').toUpperCase().replace(/[\s\-ー－]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+    return /^[0-9A-HJKMNP-TV-Z]{32}$/.test(s) ? s : null;
+  }
+
   // ---- 暗号 ----
-  async function deriveKey(password, saltBytes, iterations) {
+  async function pbkdf2(password, saltBytes, iterations, usages) {
     const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey(
       { name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations },
-      base,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['encrypt', 'decrypt']
+      base, { name: 'AES-GCM', length: 256 }, false, usages
     );
   }
+  async function hkdf(secret, saltBytes) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: saltBytes, info: enc.encode('pwvault-recovery') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['wrapKey', 'unwrapKey']
+    );
+  }
+  const newVaultKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 
-  async function encryptVault(k, saltBytes, obj) {
-    const iv = crypto.getRandomValues(new Uint8Array(12)); // 保存ごとに新しい IV
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, enc.encode(JSON.stringify(obj)));
-    return {
-      format: 'pwvault', version: 1,
-      kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: KDF_ITERATIONS, salt: b64(saltBytes) },
-      cipher: { name: 'AES-GCM', iv: b64(iv) },
-      data: b64(ct),
-      savedAt: new Date().toISOString(),
-    };
+  async function wrapWith(kek, key) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.wrapKey('raw', key, kek, { name: 'AES-GCM', iv });
+    return { iv: b64(iv), wrapped: b64(wrapped) };
+  }
+  const unwrapWith = (kek, slot) => crypto.subtle.unwrapKey(
+    'raw', unb64(slot.wrapped), kek, { name: 'AES-GCM', iv: unb64(slot.iv) },
+    { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']
+  );
+
+  async function passwordSlot(key, password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const kek = await pbkdf2(password, salt, KDF_ITERATIONS, ['wrapKey', 'unwrapKey']);
+    return { kdf: 'PBKDF2-SHA256', iterations: KDF_ITERATIONS, salt: b64(salt), ...(await wrapWith(kek, key)) };
+  }
+  async function recoverySlot(key, rk) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const kek = await hkdf(rk, salt);
+    return { kdf: 'HKDF-SHA256', salt: b64(salt), ...(await wrapWith(kek, key)) };
   }
 
-  // 失敗したら例外（パスワード違い・改ざん・壊れたファイル）
-  async function openVault(record, password) {
-    if (!record || record.format !== 'pwvault' || record.version !== 1) throw new Error('形式が違います');
-    if (record.kdf.name !== 'PBKDF2' || record.kdf.hash !== 'SHA-256' || record.cipher.name !== 'AES-GCM') throw new Error('対応していない形式です');
-    const iterations = record.kdf.iterations;
-    if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 10000000) throw new Error('鍵の設定が不正です');
-    const s = unb64(record.kdf.salt);
-    const k = await deriveKey(password, s, iterations);
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(record.cipher.iv) }, k, unb64(record.data));
+  function checkIterations(n) {
+    if (!Number.isInteger(n) || n < 100000 || n > 10000000) throw new Error('鍵の設定が不正です');
+  }
+
+  async function decryptData(key, record) {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(record.cipher.iv) }, key, unb64(record.data));
     const obj = JSON.parse(dec.decode(pt));
     if (!obj || !Array.isArray(obj.entries)) throw new Error('中身が不正です');
-    return { k, s, obj };
+    return obj;
+  }
+
+  function checkRecord(record) {
+    if (!record || record.format !== 'pwvault' || ![1, 2].includes(record.version)) throw new Error('形式が違います');
+    if (!record.cipher || record.cipher.name !== 'AES-GCM') throw new Error('対応していない形式です');
+  }
+
+  // マスターパスワードで開く。失敗したら例外（パスワード違い・改ざん・壊れたファイル）
+  // 旧形式（version 1）は開いたうえで新形式に作り直す（回復キーはまだ無い状態）
+  async function openWithPassword(record, password) {
+    checkRecord(record);
+    if (record.version === 1) {
+      if (record.kdf.name !== 'PBKDF2' || record.kdf.hash !== 'SHA-256') throw new Error('対応していない形式です');
+      checkIterations(record.kdf.iterations);
+      const oldKey = await pbkdf2(password, unb64(record.kdf.salt), record.kdf.iterations, ['decrypt']);
+      const obj = await decryptData(oldKey, record);
+      const key = await newVaultKey();
+      return { vk: key, keys: { password: await passwordSlot(key, password), recovery: null }, obj, upgraded: true };
+    }
+    const slot = record.keys && record.keys.password;
+    if (!slot || slot.kdf !== 'PBKDF2-SHA256') throw new Error('対応していない形式です');
+    checkIterations(slot.iterations);
+    const kek = await pbkdf2(password, unb64(slot.salt), slot.iterations, ['wrapKey', 'unwrapKey']);
+    const key = await unwrapWith(kek, slot);
+    return { vk: key, keys: { ...record.keys }, obj: await decryptData(key, record), upgraded: false };
+  }
+
+  // 回復キーで開く（version 2 で回復キーを発行済みの金庫のみ）
+  async function openWithRecovery(record, rk) {
+    checkRecord(record);
+    const slot = record.version === 2 && record.keys && record.keys.recovery;
+    if (!slot || slot.kdf !== 'HKDF-SHA256') throw new Error('回復キーが設定されていません');
+    const kek = await hkdf(rk, unb64(slot.salt));
+    const key = await unwrapWith(kek, slot);
+    return { vk: key, keys: { ...record.keys }, obj: await decryptData(key, record) };
   }
 
   // ---- 保存 ----
   const loadRecord = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)); } catch { return null; } };
 
   async function persist() {
-    const rec = await encryptVault(key, salt, data);
+    const iv = crypto.getRandomValues(new Uint8Array(12)); // 保存ごとに新しい IV
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, vk, enc.encode(JSON.stringify(data)));
+    const rec = {
+      format: 'pwvault', version: 2,
+      keys,
+      cipher: { name: 'AES-GCM', iv: b64(iv) },
+      data: b64(ct),
+      savedAt: new Date().toISOString(),
+    };
     localStorage.setItem(STORE_KEY, JSON.stringify(rec));
+  }
+
+  // 開けた結果を状態に入れる
+  function adopt(r) { vk = r.vk; keys = r.keys; data = r.obj; lastActive = Date.now(); }
+
+  // 回復キーを作って保存し、書き写す画面を出す
+  async function issueRecoveryKey(after) {
+    const rk = generateRecoveryKey();
+    keys = { ...keys, recovery: await recoverySlot(vk, rk) };
+    await persist();
+    showRecoveryKey(rk, after);
   }
 
   // ---- パスワード生成（偏りのない乱数） ----
@@ -92,7 +175,7 @@
 
   // ---- 画面 ----
   function show(view) {
-    for (const v of ['setup', 'lock', 'list', 'edit']) $('view-' + v).hidden = v !== view;
+    for (const v of ['setup', 'lock', 'list', 'edit', 'rk', 'recover']) $('view-' + v).hidden = v !== view;
     $('menu').hidden = true;
   }
 
@@ -109,8 +192,10 @@
   }
 
   function lock() {
-    key = null; data = null; salt = null; editingId = null;
+    vk = null; keys = null; data = null; editingId = null;
     $('unlock-pw').value = '';
+    $('rk-text').textContent = '';
+    for (const id of ['recover-key', 'recover-pw', 'recover-pw2']) $(id).value = '';
     $('list').replaceChildren();
     for (const id of ['f-name', 'f-url', 'f-login', 'f-note', 'search']) $(id).value = '';
     setMasked(true);
@@ -185,6 +270,22 @@
     }
   }
 
+  // 回復キーの表示画面。書き写したことを確認してから先へ進む
+  let rkAfter = null;
+  function showRecoveryKey(rk, after) {
+    $('rk-text').textContent = formatRecoveryKey(rk);
+    $('rk-done').checked = false;
+    $('btn-rk-next').disabled = true;
+    rkAfter = after;
+    show('rk');
+  }
+  function goList() { show('list'); renderList(); updateRecoveryNote(); }
+  function updateRecoveryNote() {
+    const has = !!(keys && keys.recovery);
+    $('rk-status').textContent = has ? '回復キー: 発行済み' : '回復キー: 未発行（マスターパスワードを忘れると開けません）';
+    $('btn-reissue-rk').textContent = has ? '回復キーを作り直す' : '回復キーを発行する';
+  }
+
   function openEdit(id) {
     editingId = id;
     const e = id ? data.entries.find((x) => x.id === id) : null;
@@ -227,13 +328,11 @@
     msg.textContent = '';
     setBusy(ev.target, true);
     try {
-      salt = crypto.getRandomValues(new Uint8Array(16));
-      key = await deriveKey(pw, salt, KDF_ITERATIONS);
+      vk = await newVaultKey();
+      keys = { password: await passwordSlot(vk, pw), recovery: null };
       data = { entries: [] };
-      await persist();
       $('setup-pw').value = ''; $('setup-pw2').value = '';
-      show('list'); renderList();
-      toast('金庫を作りました');
+      await issueRecoveryKey(() => { goList(); toast('金庫を作りました'); });
     } catch (e) {
       msg.textContent = '作成に失敗しました: ' + e.message;
     } finally { setBusy(ev.target, false); }
@@ -245,11 +344,13 @@
     msg.textContent = '確認中…';
     setBusy(ev.target, true);
     try {
-      const r = await openVault(loadRecord(), $('unlock-pw').value);
-      key = r.k; salt = r.s; data = r.obj;
+      const r = await openWithPassword(loadRecord(), $('unlock-pw').value);
+      adopt(r);
       $('unlock-pw').value = ''; msg.textContent = '';
-      lastActive = Date.now();
-      show('list'); renderList();
+      if (r.upgraded) {
+        // 旧形式から作り直した場合は、そのまま回復キーを発行する
+        await issueRecoveryKey(() => { goList(); toast('回復キーに対応した形式に更新しました'); });
+      } else goList();
     } catch {
       msg.textContent = 'マスターパスワードが違います';
       $('unlock-pw').value = '';
@@ -269,7 +370,7 @@
     const i = data.entries.findIndex((x) => x.id === entry.id);
     if (i >= 0) data.entries[i] = entry; else data.entries.push(entry);
     await persist();
-    show('list'); renderList();
+    goList();
     toast('保存しました');
   });
 
@@ -278,11 +379,11 @@
     if (!e || !confirm('「' + e.name + '」を削除します。元に戻せません。')) return;
     data.entries = data.entries.filter((x) => x.id !== editingId);
     await persist();
-    show('list'); renderList();
+    goList();
     toast('削除しました');
   });
 
-  $('btn-cancel').addEventListener('click', () => { show('list'); renderList(); });
+  $('btn-cancel').addEventListener('click', goList);
   $('btn-add').addEventListener('click', () => openEdit(null));
   $('btn-lock').addEventListener('click', lock);
   $('search').addEventListener('input', renderList);
@@ -313,14 +414,13 @@
     if (!file) return;
     try {
       const rec = await readRecordFile(file);
-      const pw = prompt('控えファイルを作った時のマスターパスワードを入力してください');
-      if (pw === null) return;
-      const r = await openVault(rec, pw);
+      const r = await openFileInteractive(rec);
+      if (!r) return;
       if (!confirm('今の中身（' + data.entries.length + '件）を、控えファイルの中身（' + r.obj.entries.length + '件）で置き換えます。よろしいですか？')) return;
-      localStorage.setItem(STORE_KEY, JSON.stringify(rec));
-      key = r.k; salt = r.s; data = r.obj;
-      renderList(); $('menu').hidden = true;
-      toast('読み込みました（以後のマスターパスワードは控えファイルのもの）');
+      adopt(r);
+      await persist();
+      if (!keys.recovery) await issueRecoveryKey(() => { goList(); toast('読み込みました'); });
+      else { goList(); toast('読み込みました（以後のマスターパスワードは控えファイルのもの）'); }
     } catch { toast('読み込めませんでした（パスワード違いかファイル不正）'); }
   });
 
@@ -330,29 +430,98 @@
     if (!file) return;
     try {
       const rec = await readRecordFile(file);
-      const pw = prompt('控えファイルを作った時のマスターパスワードを入力してください');
-      if (pw === null) return;
-      const r = await openVault(rec, pw);
-      localStorage.setItem(STORE_KEY, JSON.stringify(rec));
-      key = r.k; salt = r.s; data = r.obj;
-      show('list'); renderList();
-      toast(r.obj.entries.length + '件を読み込みました');
+      const r = await openFileInteractive(rec);
+      if (!r) return;
+      adopt(r);
+      await persist();
+      const done = () => { goList(); toast(r.obj.entries.length + '件を読み込みました'); };
+      if (!keys.recovery) await issueRecoveryKey(done); else done();
     } catch { $('setup-msg').textContent = '読み込めませんでした（パスワード違いかファイル不正）'; }
   });
+
+  // 控えファイルを開く。マスターパスワードの代わりに回復キーも使える（その場合は新しいマスターパスワードを決める）
+  async function openFileInteractive(rec) {
+    const secret = prompt('控えファイルを作った時のマスターパスワード（忘れた場合は回復キー）を入力してください');
+    if (secret === null) return null;
+    try { return await openWithPassword(rec, secret); } catch (e) {
+      const rk = normalizeRecoveryKey(secret);
+      if (!rk) throw e;
+      const r = await openWithRecovery(rec, rk);
+      const next = askNewPassword();
+      if (!next) return null;
+      r.keys = { ...r.keys, password: await passwordSlot(r.vk, next) };
+      return r;
+    }
+  }
+
+  function askNewPassword() {
+    const next = prompt('新しいマスターパスワード（' + MIN_MASTER_LEN + '文字以上）');
+    if (next === null) return null;
+    if (next.length < MIN_MASTER_LEN) { toast(MIN_MASTER_LEN + '文字以上にしてください'); return null; }
+    if (prompt('新しいマスターパスワードをもう一度') !== next) { toast('一致しません。変更していません'); return null; }
+    return next;
+  }
 
   $('btn-change-pw').addEventListener('click', async () => {
     const cur = prompt('今のマスターパスワード');
     if (cur === null) return;
-    try { await openVault(loadRecord(), cur); } catch { toast('今のマスターパスワードが違います'); return; }
-    const next = prompt('新しいマスターパスワード（' + MIN_MASTER_LEN + '文字以上）');
-    if (next === null) return;
-    if (next.length < MIN_MASTER_LEN) { toast(MIN_MASTER_LEN + '文字以上にしてください'); return; }
-    if (prompt('新しいマスターパスワードをもう一度') !== next) { toast('一致しません。変更していません'); return; }
-    salt = crypto.getRandomValues(new Uint8Array(16));
-    key = await deriveKey(next, salt, KDF_ITERATIONS);
+    try { await openWithPassword(loadRecord(), cur); } catch { toast('今のマスターパスワードが違います'); return; }
+    const next = askNewPassword();
+    if (!next) return;
+    keys = { ...keys, password: await passwordSlot(vk, next) };
     await persist();
     $('menu').hidden = true;
     toast('変更しました。古い控えファイルは古いパスワードのままです');
+  });
+
+  $('btn-reissue-rk').addEventListener('click', async () => {
+    if (keys.recovery && !confirm('新しい回復キーを作ります。今の回復キーは使えなくなります（書き出し済みの控えファイルでは古い回復キーが有効なままです）。')) return;
+    await issueRecoveryKey(() => { goList(); toast('回復キーを保存しました'); });
+  });
+
+  // 回復キーの画面
+  $('rk-done').addEventListener('change', () => { $('btn-rk-next').disabled = !$('rk-done').checked; });
+  $('btn-rk-print').addEventListener('click', () => window.print());
+  $('btn-rk-next').addEventListener('click', () => {
+    $('rk-text').textContent = '';
+    const f = rkAfter; rkAfter = null;
+    if (f) f(); else goList();
+  });
+
+  // マスターパスワードを忘れた: 回復キーで開いて新しいパスワードを決める
+  $('btn-forgot').addEventListener('click', () => {
+    const rec = loadRecord();
+    if (!(rec && rec.version === 2 && rec.keys && rec.keys.recovery)) {
+      alert('この金庫には回復キーが設定されていません。マスターパスワードを思い出せない場合は開けません。');
+      return;
+    }
+    $('recover-msg').textContent = '';
+    show('recover');
+    $('recover-key').focus();
+  });
+  $('btn-recover-cancel').addEventListener('click', lock);
+  $('form-recover').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const msg = $('recover-msg');
+    const rk = normalizeRecoveryKey($('recover-key').value);
+    const pw = $('recover-pw').value, pw2 = $('recover-pw2').value;
+    if (!rk) { msg.textContent = '回復キーは 32文字（4文字ずつ8組）です。書き写しを確認してください'; return; }
+    if (pw.length < MIN_MASTER_LEN) { msg.textContent = '新しいマスターパスワードは' + MIN_MASTER_LEN + '文字以上にしてください'; return; }
+    if (pw !== pw2) { msg.textContent = '新しいマスターパスワードが一致しません'; return; }
+    msg.textContent = '確認中…';
+    setBusy(ev.target, true);
+    try {
+      const r = await openWithRecovery(loadRecord(), rk);
+      adopt(r);
+      keys = { ...keys, password: await passwordSlot(vk, pw) };
+      await persist();
+      for (const id of ['recover-key', 'recover-pw', 'recover-pw2']) $(id).value = '';
+      msg.textContent = '';
+      goList();
+      toast('新しいマスターパスワードを設定しました');
+    } catch {
+      msg.textContent = '回復キーが違います';
+    } finally { setBusy(ev.target, false); }
   });
 
   $('btn-wipe').addEventListener('click', () => {
@@ -367,7 +536,7 @@
   for (const t of ['pointerdown', 'keydown', 'input', 'scroll']) {
     document.addEventListener(t, () => { lastActive = Date.now(); }, { passive: true, capture: true });
   }
-  const checkIdle = () => { if (key && Date.now() - lastActive > AUTO_LOCK_MS) lock(); };
+  const checkIdle = () => { if (vk && Date.now() - lastActive > AUTO_LOCK_MS) lock(); };
   setInterval(checkIdle, 15000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkIdle(); });
 

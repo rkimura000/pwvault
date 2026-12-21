@@ -20,7 +20,7 @@
   <section id="view-setup" class="card" hidden>
     <h1>パスワード金庫を作る</h1>
     <p class="muted">マスターパスワードで中身を暗号化します。データはこの端末のブラウザ内にだけ保存され、外部には送信されません。</p>
-    <p class="warn">マスターパスワードを忘れると、誰にも復元できません。</p>
+    <p class="warn">マスターパスワードを忘れたときは、作成後に表示される「回復キー」で開けます。両方なくすと、誰にも復元できません。</p>
     <form id="form-setup" autocomplete="off">
       <label>マスターパスワード（12文字以上）<input type="password" id="setup-pw" minlength="12" required autocomplete="new-password"></label>
       <label>もう一度<input type="password" id="setup-pw2" minlength="12" required autocomplete="new-password"></label>
@@ -42,6 +42,39 @@
       <p id="unlock-msg" class="error" role="alert"></p>
       <button type="submit" class="primary">開く</button>
     </form>
+    <p><button type="button" id="btn-forgot" class="link">マスターパスワードを忘れた</button></p>
+  </section>
+
+  <!-- 回復キーの表示 -->
+  <section id="view-rk" class="card" hidden>
+    <h1>回復キー</h1>
+    <p>マスターパスワードを忘れたときに、これで金庫を開けて新しいパスワードを決められます。<strong>紙に書き写すか印刷して</strong>、マスターパスワードとは別の安全な場所に保管してください。</p>
+    <p id="rk-text" class="rk"></p>
+    <ul class="muted small-list">
+      <li>この画面を閉じると、二度と表示できません（作り直しはメニューからできます）。</li>
+      <li>スクショ、メール、メモアプリには残さないでください。回復キーと控えファイルがそろうと、誰でも中身を開けます。</li>
+      <li>読み間違えやすい文字（O・I・L）は使っていません。小文字やハイフンの有無は気にしなくて大丈夫です。</li>
+    </ul>
+    <div class="row">
+      <button type="button" id="btn-rk-print">印刷する</button>
+    </div>
+    <label class="check"><input type="checkbox" id="rk-done"> 書き写した（または印刷した）</label>
+    <button type="button" id="btn-rk-next" class="primary" disabled>次へ</button>
+  </section>
+
+  <!-- 回復キーで開く -->
+  <section id="view-recover" class="card" hidden>
+    <h1>回復キーで開く</h1>
+    <form id="form-recover" autocomplete="off">
+      <label>回復キー（4文字ずつ8組）<input id="recover-key" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"></label>
+      <label>新しいマスターパスワード（12文字以上）<input type="password" id="recover-pw" minlength="12" required autocomplete="new-password"></label>
+      <label>もう一度<input type="password" id="recover-pw2" minlength="12" required autocomplete="new-password"></label>
+      <p id="recover-msg" class="error" role="alert"></p>
+      <div class="row">
+        <button type="submit" class="primary">開いてパスワードを変更</button>
+        <button type="button" id="btn-recover-cancel">戻る</button>
+      </div>
+    </form>
   </section>
 
   <!-- 一覧 -->
@@ -56,6 +89,8 @@
       <button id="btn-export">控えファイルを書き出す</button>
       <label class="filebtn">控えファイルを読み込む（今の中身と置き換え）<input type="file" id="import-file" accept=".json,application/json"></label>
       <button id="btn-change-pw">マスターパスワードを変更</button>
+      <p class="muted" id="rk-status"></p>
+      <button id="btn-reissue-rk">回復キーを作り直す</button>
       <button id="btn-wipe" class="danger">この端末から金庫を消す</button>
       <p class="muted" id="storage-note"></p>
       <p class="muted">版 <span id="app-version"></span>。新しい版は「更新を確認」を押したときだけ取りに行きます。</p>
